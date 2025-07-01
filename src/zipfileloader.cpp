@@ -1,5 +1,6 @@
 #include "zipfileloader.h"
-#include "fex/fex.h"
+#include "libarchive/archive.h"
+#include "libarchive/archive_entry.h"
 #include <QString>
 #include <QTextCodec>
 #include <QDebug>
@@ -16,22 +17,34 @@ ZipFileLoader::~ZipFileLoader()
 
 bool ZipFileLoader::isZipFile(QString ext)
 {
-    return ext=="zip"||ext=="rar"||ext=="7z"||ext=="cbz"||ext=="cbr";
+    return ext=="zip"||ext=="rar"||ext=="7z"
+           ||ext=="cbz"||ext=="cbr"||ext=="cb7"
+           ||ext=="bz2"||ext=="xz"||ext=="gz"
+           ||ext=="tar"||ext=="tgz";
 }
 
 QStringList ZipFileLoader::fileList()
 {
-    if(zippedFileNames.isEmpty())
-    {while(!fex_done(fex))
-        {
-            const char *cha=fex_name(fex);
-            QString name=QString::fromLatin1(cha);
-            zippedFileNames.append(name);
-            fex_next(fex);
-            currentIndex++;
+    if(zippedFileNames.isEmpty()) {
+        archive_entry *entry;
+        int r;
+        while (true) {
+            r= archive_read_next_header(m_archive, &entry);
+            if(r == ARCHIVE_EOF) {
+                qDebug() << "Reached end of archive (normal termination)";
+                break; // 正常结束
+            } else if(r == ARCHIVE_OK) {
+                const char *cha = archive_entry_pathname_utf8(entry);
+                QString name = QString::fromUtf8(cha);
+                zippedFileNames.append(name);
+                currentIndex++;
+            } else {
+                qDebug() << "Error: " << archive_error_string(m_archive);
+                break;
+            }
+            archive_read_data_skip(m_archive);
         }
     }
-
     return zippedFileNames;
 }
 
@@ -39,22 +52,20 @@ int ZipFileLoader::open()
 {
     if(isOpend)
         return 0;
-#ifdef WIN32
-    char* path=fex_wide_to_path( zipFileName.toStdWString().data() );
-    const char *rtn=fex_open( &fex, path );
-    fex_free_path( path );
+    m_archive = archive_read_new();
+    archive_read_support_filter_all(m_archive);
+    archive_read_support_format_all(m_archive);
+#ifdef Q_OS_WIN
+    int r = archive_read_open_filename_w(m_archive, reinterpret_cast<const wchar_t*>(zipFileName.utf16()), 10240);
 #else
-    const char *rtn=fex_open( &fex, zipFileName.toStdString().data() );
+    int r = archive_read_open_filename(m_archive, zipFileName.toUtf8().constData(), 10240);
 #endif
-    if(rtn==NULL)
-    {
-        isOpend=true;
-        return 0;
-    }
-    else
-    {
+    if(r != ARCHIVE_OK) {
+        qDebug() << "Error opening archive: " << archive_error_string(m_archive);
         return -1;
     }
+    isOpend = true;
+    return 0;
 }
 int ZipFileLoader::open(QString path)
 {
@@ -65,8 +76,14 @@ int ZipFileLoader::open(QString path)
 }
 int ZipFileLoader::close()
 {
-    fex_close(fex);
-    isOpend=false;
+    if(isOpend) {
+        int r = archive_read_free(m_archive);
+        if(r != ARCHIVE_OK) {
+            qDebug() << "Warning during cleanup: " << archive_error_string(m_archive);
+            return -1;
+        }
+    }
+    isOpend = false;
     return 0;
 }
 
@@ -75,18 +92,34 @@ QByteArray ZipFileLoader::loadFile(QString zippedFileName)
     int index=zippedFileNames.indexOf(zippedFileName);
     if(currentIndex>index)
     {
-        fex_rewind(fex);
+        close();
+        open();
         currentIndex=0;
     }
-    for(;currentIndex<index;currentIndex++)
-    {
-        fex_next(fex);
+    archive_entry *entry;
+    QByteArray data;
+    while(true) {
+        int r = archive_read_next_header(m_archive, &entry);
+        if(r != ARCHIVE_OK) {
+            qDebug() << "Error: " << archive_error_string(m_archive);
+            return data;
+        }
+        currentIndex = currentIndex+1;
+        if(currentIndex > index) {
+            break;
+        }
+        archive_read_data_skip(m_archive);
     }
-    const void *out;
-    fex_data(fex,&out);
-    QByteArray array;
-    array.append((char*)out,fex_size(fex));
-    return array;
+
+    la_int64_t size = archive_entry_size(entry);
+    if(size <= 0) {
+        archive_read_data_skip(m_archive);
+        return data;
+    }
+    data.resize(size);
+    char *buf = data.data();
+    archive_read_data(m_archive, buf, size);
+    return data;
 }
 
 
