@@ -56,9 +56,9 @@ int ZipFileLoader::open()
     archive_read_support_filter_all(m_archive);
     archive_read_support_format_all(m_archive);
 #ifdef Q_OS_WIN
-    int r = archive_read_open_filename_w(m_archive, reinterpret_cast<const wchar_t*>(zipFileName.utf16()), 10240);
+    int r = archive_read_open_filename_w(m_archive, reinterpret_cast<const wchar_t*>(zipFileName.utf16()), 8*1024*1024);
 #else
-    int r = archive_read_open_filename(m_archive, zipFileName.toUtf8().constData(), 10240);
+    int r = archive_read_open_filename(m_archive, zipFileName.toUtf8().constData(), 8*1024*1024);
 #endif
     if(r != ARCHIVE_OK) {
         qDebug() << "Error opening archive: " << archive_error_string(m_archive);
@@ -116,9 +116,19 @@ QByteArray ZipFileLoader::loadFile(QString zippedFileName)
         archive_read_data_skip(m_archive);
         return data;
     }
-    data.resize(size);
-    char *buf = data.data();
-    archive_read_data(m_archive, buf, size);
+    int r;
+    const void* buff;
+    size_t read_n;
+    la_int64_t offset;
+    while(true) {
+        r = archive_read_data_block(m_archive, &buff, &read_n, &offset);
+        if(r == ARCHIVE_EOF) break;
+        if(r < ARCHIVE_OK) {
+            qWarning() << "Read error:" << archive_error_string(m_archive);
+            break;
+        }
+        data.append(static_cast<const char*>(buff), static_cast<int>(read_n));
+    }
     return data;
 }
 
