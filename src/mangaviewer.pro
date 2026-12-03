@@ -45,17 +45,27 @@ HEADERS  +=    filemanager.h \
    # settingsdialog.h \
     shortcutmanager.h \
     gotodialog.h \
-    libarchive/archive.h \
-    libarchive/archive_entry.h
+    unarr\unarr.h
 
 FORMS    +=  qgraphicsmanagaview.ui \
     gotodialog.ui
    # settingsdialog.ui
 
-LIBS += $$PWD/lib/libarchive_static.a \
-        $$PWD/lib/libzlibstatic.a \
-        $$PWD/lib/libbz2.a \
-        $$PWD/lib/liblzma.a \
+# LIBS += $$PWD/lib/libarchive_static.a \
+#         $$PWD/lib/libzlibstatic.a \
+#         $$PWD/lib/libbz2.a \
+#         $$PWD/lib/liblzma.a \
+#         -lbcrypt
+
+# 额外参数QMAKE_CXXFLAGS_RELEASE="-O1 -Gy -Gw -GL -MD" \
+# QMAKE_LFLAGS_RELEASE="/NOLOGO /DYNAMICBASE /NXCOMPAT /LTCG \
+# /OPT:REF /OPT:ICF=5 /MANIFEST:EMBED /INCREMENTAL:NO /NODEFAULTLIB:libcmt.lib"
+
+DEFINES += LZMA_API_STATIC
+LIBS += $$PWD/lib/unarr.lib \
+        $$PWD/lib/libbz2.lib \
+        $$PWD/lib/lzma.lib \
+        $$PWD/lib/zlibstatic.lib \
         -lbcrypt
 
 INCLUDEPATH+= ./include

@@ -1,6 +1,4 @@
 #include "zipfileloader.h"
-#include "libarchive/archive.h"
-#include "libarchive/archive_entry.h"
 #include <QString>
 #include <QTextCodec>
 #include <QDebug>
@@ -26,23 +24,14 @@ bool ZipFileLoader::isZipFile(QString ext)
 QStringList ZipFileLoader::fileList()
 {
     if(zippedFileNames.isEmpty()) {
-        archive_entry *entry;
-        int r;
-        while (true) {
-            r= archive_read_next_header(m_archive, &entry);
-            if(r == ARCHIVE_EOF) {
-                qDebug() << "Reached end of archive (normal termination)";
-                break; // 正常结束
-            } else if(r == ARCHIVE_OK) {
-                const char *cha = archive_entry_pathname_utf8(entry);
+        while (ar_parse_entry(m_archive)) {
+            const char *cha = ar_entry_get_name(m_archive);
+            if(cha != NULL) {
                 QString name = QString::fromUtf8(cha);
                 zippedFileNames.append(name);
-                currentIndex++;
-            } else {
-                qDebug() << "Error: " << archive_error_string(m_archive);
-                break;
+                m_entry_offsets.append(ar_entry_get_offset(m_archive));
             }
-            archive_read_data_skip(m_archive);
+            currentIndex++;
         }
     }
     return zippedFileNames;
@@ -50,20 +39,42 @@ QStringList ZipFileLoader::fileList()
 
 int ZipFileLoader::open()
 {
-    if(isOpend)
+    if (isOpend)
         return 0;
-    m_archive = archive_read_new();
-    archive_read_support_filter_all(m_archive);
-    archive_read_support_format_all(m_archive);
+
+    m_stream = nullptr;
+    m_archive = nullptr;
+
 #ifdef Q_OS_WIN
-    int r = archive_read_open_filename_w(m_archive, reinterpret_cast<const wchar_t*>(zipFileName.utf16()), 8*1024*1024);
+    m_stream = ar_open_file_w(reinterpret_cast<const wchar_t*>(zipFileName.utf16()));
 #else
-    int r = archive_read_open_filename(m_archive, zipFileName.toUtf8().constData(), 8*1024*1024);
+    m_stream = ar_open_file(zipFileName.toUtf8().constData());
 #endif
-    if(r != ARCHIVE_OK) {
-        qDebug() << "Error opening archive: " << archive_error_string(m_archive);
+    if (!m_stream) {
+        qWarning() << "Failed to open archive file:" << zipFileName;
         return -1;
     }
+
+    m_archive = ar_open_rar_archive(m_stream);
+
+    if (!m_archive) {
+        const bool deflatedOnly =
+            zipFileName.endsWith(".epub", Qt::CaseInsensitive) ||
+            zipFileName.endsWith(".xps",  Qt::CaseInsensitive);
+        m_archive = ar_open_zip_archive(m_stream, deflatedOnly);
+    }
+    if (!m_archive)
+        m_archive = ar_open_7z_archive(m_stream);
+    if (!m_archive)
+        m_archive = ar_open_tar_archive(m_stream);
+
+    if (!m_archive) {
+        qWarning() << "Unrecognized archive format:" << zipFileName;
+        ar_close(m_stream);
+        m_stream = nullptr;
+        return -1;
+    }
+
     isOpend = true;
     return 0;
 }
@@ -77,11 +88,8 @@ int ZipFileLoader::open(QString path)
 int ZipFileLoader::close()
 {
     if(isOpend) {
-        int r = archive_read_free(m_archive);
-        if(r != ARCHIVE_OK) {
-            qDebug() << "Warning during cleanup: " << archive_error_string(m_archive);
-            return -1;
-        }
+        ar_close_archive(m_archive);
+        ar_close(m_stream);
     }
     isOpend = false;
     return 0;
@@ -89,45 +97,38 @@ int ZipFileLoader::close()
 
 QByteArray ZipFileLoader::loadFile(QString zippedFileName)
 {
-    int index=zippedFileNames.indexOf(zippedFileName);
-    if(currentIndex>index)
-    {
-        close();
-        open();
-        currentIndex=0;
-    }
-    archive_entry *entry;
     QByteArray data;
-    while(true) {
-        int r = archive_read_next_header(m_archive, &entry);
-        if(r != ARCHIVE_OK) {
-            qDebug() << "Error: " << archive_error_string(m_archive);
+    int index = zippedFileNames.indexOf(zippedFileName);
+    if(index < 0) return data;
+
+    if(index < currentIndex)
+    {
+        if(!ar_parse_entry_at(m_archive, m_entry_offsets[index])) {
+            qWarning() << "Failed to seek entry: " << zippedFileName;
             return data;
         }
-        currentIndex = currentIndex+1;
-        if(currentIndex > index) {
-            break;
+        currentIndex = index + 1;
+    } else {
+        while (currentIndex <= index) {
+            if(!ar_parse_entry(m_archive)) {
+                return data;
+            }
+            currentIndex++;
         }
-        archive_read_data_skip(m_archive);
     }
-
-    la_int64_t size = archive_entry_size(entry);
-    if(size <= 0) {
-        archive_read_data_skip(m_archive);
+    size_t size = ar_entry_get_size(m_archive);
+    if(size == 0) {
         return data;
     }
-    int r;
-    const void* buff;
-    size_t read_n;
-    la_int64_t offset;
-    while(true) {
-        r = archive_read_data_block(m_archive, &buff, &read_n, &offset);
-        if(r == ARCHIVE_EOF) break;
-        if(r < ARCHIVE_OK) {
-            qWarning() << "Read error:" << archive_error_string(m_archive);
-            break;
-        }
-        data.append(static_cast<const char*>(buff), static_cast<int>(read_n));
+    if(size > static_cast<size_t>(INT_MAX)) {
+        qWarning() << "entry too large: " << size;
+        return data;
+    }
+
+    data.resize(static_cast<int>(size));
+    if(!ar_entry_uncompress(m_archive, data.data(), size)) {
+        qWarning() << "Read error at entry: " << zippedFileName;
+        data.clear();
     }
     return data;
 }

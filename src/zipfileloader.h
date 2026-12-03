@@ -3,7 +3,7 @@
 #include <QStringList>
 #include <QString>
 #include "folderloader.h"
-#include "libarchive/archive.h"
+#include "unarr/unarr.h"
 class ZipFileLoader:public FolderLoader
 {
 public:
@@ -18,7 +18,9 @@ public:
     virtual ~ZipFileLoader();
     static bool isZipFile(QString ext);
 private:
-    archive* m_archive;
+    ar_archive* m_archive;
+    ar_stream* m_stream;
+    QVector<off64_t> m_entry_offsets;
     QString zipFileName;
     QStringList zippedFileNames;
     QByteArray currentFile;
